@@ -123,6 +123,7 @@ const PANEL_GRADIENTS = Object.freeze({
 
 const defaultPlayerPhoto = "assets/dummy.png";
 const memberPhotoByName = new Map();
+const pendingTypedMembers = { top: null, bottom: null };
 const mediaLibrary = { thumbnails: [], ads: [] };
 let thumbnailIndex = 0;
 let thumbnailTimer = null;
@@ -1302,6 +1303,38 @@ async function importJsonFile(file) {
   }
 }
 
+function applyMemberSelection(side, value, option) {
+  pendingTypedMembers[side] = null;
+  photoEpoch[side]++;
+  state[side + 'Name'] = value;
+  state[side + 'NameEn'] = option?.dataset.nameEn || '';
+  state[side + 'Photo'] = '';
+  const nameInput = document.getElementById(side + 'Name');
+  if (nameInput.value !== value) nameInput.value = value;
+  document.getElementById(side + 'NameEn').value = state[side + 'NameEn'];
+  persistState();
+  render();
+}
+
+function matchTypedMember(side, name, { retry = false } = {}) {
+  const select = document.getElementById(side + 'Member');
+  if (!select) return false;
+  if (retry) {
+    const pending = pendingTypedMembers[side];
+    if (!pending || pending.name !== name || pending.epoch !== photoEpoch[side]) return false;
+  }
+  const option = window.JBSMembers?.findNameOption?.(select, name);
+  pendingTypedMembers[side] = null;
+  if (option) {
+    applyMemberSelection(side, option.value, option);
+    return true;
+  }
+  if (!retry && name.trim() && select.options.length <= 1) {
+    pendingTypedMembers[side] = { name, epoch: photoEpoch[side] };
+  }
+  return false;
+}
+
 async function loadMembers() {
   const selects = document.querySelectorAll('[data-member-for]');
   try {
@@ -1319,17 +1352,11 @@ async function loadMembers() {
         option.dataset.nameEn = member.nameEn;
         select.add(option);
       });
+      const side = select.dataset.memberFor;
       JBSUI.bindPresetSelect(select, (value, selectedOption) => {
-        const side = select.dataset.memberFor;
-        photoEpoch[side]++;
-        state[side + 'Name'] = value;
-        state[side + 'NameEn'] = selectedOption?.dataset.nameEn || '';
-        state[side + 'Photo'] = '';
-        document.getElementById(side + 'Name').value = state[side + 'Name'];
-        document.getElementById(side + 'NameEn').value = state[side + 'NameEn'];
-        persistState();
-        render();
+        applyMemberSelection(side, value, selectedOption);
       });
+      matchTypedMember(side, state[side + 'Name'], { retry: true });
     });
     render();
   }
@@ -1397,12 +1424,32 @@ function bindEditor() {
     const key = input.dataset.field;
     input.value = state[key];
     if (input.type === "checkbox") input.checked = Boolean(state[key]);
-    input.addEventListener("input", () => {
+    let composingName = false;
+    const memberSide = key === "topName" ? "top" : key === "bottomName" ? "bottom" : null;
+    if (memberSide) {
+      input.addEventListener("compositionstart", () => {
+        composingName = true;
+        photoEpoch[memberSide]++;
+        pendingTypedMembers[memberSide] = null;
+      });
+      input.addEventListener("compositionend", () => {
+        composingName = false;
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    }
+    input.addEventListener("input", event => {
       if (key === "guideVerticalGap" && (input.value === "" || !input.validity.valid)) return;
       const value = input.type === "checkbox" ? input.checked : key === "guideVerticalGap" ? input.valueAsNumber : input.value;
       if (input.classList.contains("hex-input") && !/^#[0-9a-fA-F]{6}$/.test(value)) return;
       const priorEnglish = (key === "title" || key === "round") ? roundEnglishFor(state.title, state.round) : "";
-      if (key === "topName" || key === "bottomName") photoEpoch[key === "topName" ? "top" : "bottom"]++;
+      if (memberSide) {
+        photoEpoch[memberSide]++;
+        pendingTypedMembers[memberSide] = null;
+        if (!composingName && !event.isComposing && matchTypedMember(memberSide, value)) return;
+      }
+      if (key === "topNameEn" || key === "bottomNameEn") {
+        pendingTypedMembers[key === "topNameEn" ? "top" : "bottom"] = null;
+      }
       const previousPersonal = state.personal;
       state[key] = value;
       if (key === "title") refreshRoundOptions();
